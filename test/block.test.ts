@@ -13,7 +13,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { CowDisk, HttpBase, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
+import { BlockHost, CowDisk, HttpBase, SparseBase, ZeroBase, type BlockDevice, type DiskBase, type DiskSnapshotState, type OverlayStore, type StoreIndex } from "../js/core/block.ts";
 import { snapshotDiskMismatch } from "../js/core/snapshot.ts";
 import { decodeKwsparse, encodeKwsparse, readKwsparse } from "../js/core/kwsparse.ts";
 import { IRQ_SYNC, Kernel } from "../js/core/kernel.ts";
@@ -805,4 +805,25 @@ test("HttpBase background: a read in it before the prefetch settled starts it af
 		release();
 		await s.close();
 	}
+});
+
+test("BlockHost.submit() refuses a request whose segments it cannot trust: more than kwblk sends, outside memory, or not adding up to its length", () => {
+	const mem = new Uint8Array(1 << 16), dv = new DataView(mem.buffer);
+	const reads: number[][] = [];
+	const disk: BlockDevice = { size: 1 << 20, read(_off, views) { reads.push(views.map((v) => v.length)); }, write() {} };
+	const host = new BlockHost({ dv: () => dv, u8: () => mem, log() {} } as unknown as Kernel, [disk]);
+	// A read of `bytes` at sector 0 of wda, its request at 0 and its segments after it.
+	const read = (bytes: number, nseg: number, segs: Array<[number, number]>) => {
+		dv.setUint32(0, 0, true); dv.setUint32(4, 0, true);
+		dv.setBigUint64(8, 0n, true); dv.setBigUint64(16, BigInt(bytes), true); dv.setUint32(24, nseg, true);
+		segs.forEach(([a, l], i) => { dv.setBigUint64(32 + 16 * i, BigInt(a), true); dv.setBigUint64(40 + 16 * i, BigInt(l), true); });
+		return host.submit(0n);
+	};
+	assert.equal(read(1024, 2, [[8192, 512], [12288, 512]]), 0);
+	assert.deepEqual(reads, [[512, 512]]);
+	assert.equal(read(512, 0xffffffff, [[8192, 512]]), -22, "a count past the request");
+	assert.equal(read(512, 1, [[(1 << 16) - 256, 512]]), -22, "a segment past memory");
+	assert.equal(read(1024, 1, [[8192, 512]]), -22, "segments short of the length");
+	assert.equal(read(512, 2, [[8192, 512], [12288, 512]]), -22, "segments past the length");
+	assert.equal(reads.length, 1);
 });

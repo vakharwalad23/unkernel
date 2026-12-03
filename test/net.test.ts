@@ -369,6 +369,33 @@ test("TCP retransmits unacknowledged data after the RTO and respects the guest w
 	stack.close();
 });
 
+test("TCP: a SYN's MSS of 0 is raised to 64, one above 65495 lowered to it, and an MSS option cut off by the header's end ignored", async () => {
+	const conns: NetConnectionEvents[] = [];
+	const fake: Partial<NetBackend> = {
+		connect(_, e) {
+			conns.push(e);
+			queueMicrotask(() => e.onConnect());
+			return { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 };
+		},
+	};
+	const { stack, out } = mkStack(fake);
+	const dst = ip4("93.184.215.14");
+	// The segment sizes the stack sends for `bytes` from the remote side, after a SYN with these options.
+	const sizes = async (sport: number, opts: number[], bytes: number) => {
+		stack.send(tcp(sport, dst, 80, 1, 0, 2, undefined, opts));
+		await until(() => out.length === 1);
+		const iss = out.shift()!.seq!;
+		stack.send(tcp(sport, dst, 80, 2, iss + 1, 16));
+		conns.at(-1)!.onData(new Uint8Array(bytes).fill(1));
+		return out.splice(0).map((r) => r.payload.length);
+	};
+	// MSS 0 sent empty segments until the host ran out of memory.
+	assert.deepEqual(await sizes(40006, [2, 4, 0, 0], 1000), [...Array(15).fill(64), 40]);
+	assert.deepEqual(await sizes(40007, [2, 4, 0xff, 0xff], 65535), [65495, 40]);
+	assert.deepEqual(await sizes(40008, [1, 1, 1, 2], 1000), [536, 464]);
+	stack.close();
+});
+
 test("Wisp backend: fake DNS, flow-controlled writes, clean and refused closes", async () => {
 	await withWisp(async (b, seen) => {
 		const [ip] = await b.lookup("echo.test");

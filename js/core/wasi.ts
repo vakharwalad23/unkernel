@@ -24,6 +24,9 @@
 
 import type { Kernel } from "./kernel.ts";
 
+// Linux's IOV_MAX and PATH_MAX; the kernel's own idle poll waits on two subscriptions.
+const IOV_MAX = 1024, PATH_MAX = 4096, POLL_MAX_SUBSCRIPTIONS = 4096;
+
 export const ERRNO = {
 	SUCCESS: 0,
 	AGAIN: 6,
@@ -398,12 +401,13 @@ export class WasiHost {
 			fd_write(fd: number, iovs: number, n: number, nwritten: number): number {
 				const f = w.fds.get(fd);
 				if (!f || (f.type !== "stdout" && f.type !== "stderr")) return ERRNO.BADF;
+				if (n > IOV_MAX) return ERRNO.INVAL;
 				const u8 = w.u8();
 				let total = 0;
 				for (const [p, len] of w.iovecs(iovs, n)) {
 					if (!len) continue;
 					if (f.type === "stdout") k.consoleWrite(u8, p, len);
-					else w.stderr = (w.stderr + decoder.decode(u8.slice(p, p + len))).slice(-4096);
+					else w.stderr = (w.stderr + decoder.decode(u8.slice(Math.max(p, p + len - 4096), p + len))).slice(-4096);
 					total += len;
 				}
 				w.dv().setUint32(nwritten, total, true);
@@ -412,6 +416,7 @@ export class WasiHost {
 			fd_read(fd: number, iovs: number, n: number, nread: number): number {
 				const f = w.fds.get(fd);
 				if (!f) return ERRNO.BADF;
+				if (n > IOV_MAX) return ERRNO.INVAL;
 				let total = 0;
 				if (f.type === "stdin") {
 					for (const [p, len] of w.iovecs(iovs, n)) {
@@ -467,6 +472,7 @@ export class WasiHost {
 			},
 			path_open(dirfd: number, _dirflags: number, path: number, pathLen: number, oflags: number,
 				_rightsBase: bigint, _rightsInheriting: bigint, _fdflags: number, opened: number): number {
+				if (pathLen > PATH_MAX) return ERRNO.INVAL;
 				const d = w.fds.get(dirfd);
 				if (!d) return ERRNO.BADF;
 				if (d.type !== "dir") return ERRNO.NOTDIR;
@@ -487,7 +493,7 @@ export class WasiHost {
 			// ends the wait early, possibly with no event at all.
 			poll_oneoff: new WebAssembly.Suspending((inp: number, out: number, nsubs: number, nevents: number) => {
 				if (k.result) return stackDropped();
-				if (!nsubs) return ERRNO.INVAL;
+				if (!nsubs || nsubs > POLL_MAX_SUBSCRIPTIONS) return ERRNO.INVAL;
 				const subs = w.subscriptions(inp, nsubs);
 				const now = w.ready(subs);
 				if (now.length) {

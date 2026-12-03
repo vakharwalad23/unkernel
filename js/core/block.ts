@@ -54,8 +54,10 @@ export const IRQ_BLOCK = 3;
 
 const OP_READ = 0, OP_WRITE = 1, OP_FLUSH = 2, OP_DISCARD = 3, OP_WRITE_ZEROES = 4;
 export const F_RO = 1, F_FLUSH = 2, F_DISCARD = 4, F_WRITE_ZEROES = 8;
-const EIO = 5, EROFS = 30, ENODEV = 19, EOPNOTSUPP = 95;
+const EIO = 5, EROFS = 30, ENODEV = 19, EINVAL = 22, EOPNOTSUPP = 95;
 const MAX_DEVS = 16;
+/** kwblk's KWBLK_MAX_SEGS: a request holds no more segments than this. */
+const MAX_SEGS = 128;
 
 // struct kwblk_req (packed): dev u32 @0, op u32 @4, sector u64 @8, bytes u64 @16,
 // nr_segs u32 @24, status s32 @28, segs[] {addr u64, len u64} @32.
@@ -211,12 +213,19 @@ export class BlockHost {
 
 		const views: Uint8Array[] = [];
 		if (op === OP_READ || op === OP_WRITE) {
+			// The request is guest memory: a count past the request, a segment outside memory or
+			// segments that do not add up to its length are refused instead of trusted.
+			if (nseg > MAX_SEGS) return -EINVAL;
 			const u8 = this.k.u8();
+			let sum = 0;
 			for (let i = 0; i < nseg; i++) {
 				const a = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i, true));
 				const l = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i + 8, true));
+				if (a + l > u8.length) return -EINVAL;
+				sum += l;
 				views.push(u8.subarray(a, a + l));
 			}
+			if (sum !== bytes) return -EINVAL;
 		}
 
 		let r: unknown;

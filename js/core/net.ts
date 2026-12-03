@@ -1177,12 +1177,15 @@ export class NetStack implements NetDevice {
 		if ((seg.flags & (SYN | ACK)) === SYN) {
 			if (c && c.irs === seg.seq) return c.input(seg, payload);
 			c?.close();
-			for (let i = l4 + 20; i < l4 + hl;) {
+			const optEnd = Math.min(l4 + hl, end);
+			for (let i = l4 + 20; i < optEnd;) {
 				const kind = f[i];
 				if (kind === 0) break;
 				if (kind === 1) { i++; continue; }
-				if (kind === 2) seg.mss = dv.getUint16(i + 2);
-				if (kind === 3) seg.wscale = Math.min(f[i + 2]!, 14);
+				// MSS 0 would make flush() send empty segments for good; above 65495 a segment is
+				// larger than kwnet's largest frame (ETH_HLEN + 65535).
+				if (kind === 2 && i + 4 <= optEnd) seg.mss = Math.max(64, Math.min(dv.getUint16(i + 2), 65495));
+				if (kind === 3 && i + 3 <= optEnd) seg.wscale = Math.min(f[i + 2]!, 14);
 				i += Math.max(2, f[i + 1]!);
 			}
 			c = new TcpConn(this, key, seg.sport, dst, seg.dport, seg);

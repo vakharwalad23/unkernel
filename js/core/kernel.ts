@@ -65,6 +65,10 @@ export const IRQ_SYNC = 4;
 const IRQ_INPUT = 5;
 /** kwvsock packets queued, or room again after a refused packet (vsock.ts). */
 const IRQ_VSOCK = 6;
+/** kwnet's KWNET_MAX_FRAME (ETH_HLEN + 65535): it sends no larger frame. */
+const NET_MAX_FRAME = 14 + 65535;
+/** Received frames queued for a guest that is not taking them; more are dropped, as by a full ring. */
+const NET_RX_MAX_FRAMES = 4096;
 /** kwshm requests queued (shm.ts). */
 const IRQ_SHM = 7;
 /** Park every task and call wasm_snapshot_point (snapshot()). */
@@ -564,6 +568,7 @@ export class Kernel {
 
 	/** Queue an Ethernet frame for the guest's kwnet device. */
 	receiveFrame(frame: Uint8Array): void {
+		if (this.netRx.length >= NET_RX_MAX_FRAMES) return;
 		this.netRx.push(frame);
 		this.setIrqBits(1 << IRQ_NET);
 		this.wake();
@@ -793,6 +798,7 @@ export class Kernel {
 				return 0n;
 			},
 			wasm_driver_net_send(buf: bigint, len: bigint): bigint {
+				if (len < 0n || len > BigInt(NET_MAX_FRAME)) return -22n;
 				const p = Number(buf);
 				k.opts.net?.send(k.u8().slice(p, p + Number(len)));
 				return len;

@@ -61,6 +61,9 @@ export const VSOCK_SHUTDOWN_SEND = 2;
 /** EAGAIN, as wasm_driver_vsock_send() returns it when the host refuses a packet. */
 const EAGAIN = 11;
 const ENODEV = 19;
+const EINVAL = 22;
+/** kwvsock's transmit buffer (VIRTIO_VSOCK_MAX_PKT_BUF_SIZE): no packet it sends carries more. */
+const SEND_MAX_PAYLOAD = 65536;
 /** Ports at or above this are free for connect()'s host side. */
 const FIRST_HOST_PORT = 49152;
 /** How long after a full shutdown the guest gets to answer with RST before the host resets (Linux's VSOCK_CLOSE_TIMEOUT). */
@@ -261,6 +264,7 @@ export class VsockDevice {
 				}
 				const n = len >>> 0;
 				const u8 = new Uint8Array(this.#memory().buffer);
+				if (n > SEND_MAX_PAYLOAD || Number(hdr) + VSOCK_HEADER_SIZE > u8.length || (n && Number(data) + n > u8.length)) return -EINVAL;
 				const pkt = new Uint8Array(VSOCK_HEADER_SIZE + n);
 				pkt.set(u8.subarray(Number(hdr), Number(hdr) + VSOCK_HEADER_SIZE));
 				if (n) pkt.set(u8.subarray(Number(data), Number(data) + n), VSOCK_HEADER_SIZE);
